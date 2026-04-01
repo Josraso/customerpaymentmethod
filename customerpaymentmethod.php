@@ -11,7 +11,7 @@ class CustomerPaymentMethod extends Module
     {
         $this->name            = 'customerpaymentmethod';
         $this->tab             = 'administration';
-        $this->version         = '1.0.4';
+        $this->version         = '1.0.5';
         $this->author          = 'Tu Agencia';
         $this->need_instance   = 0;
         $this->bootstrap       = true;
@@ -241,9 +241,6 @@ PHP;
 
         $filtered = [];
         foreach ($params['paymentOptions'] as $module_name => $options) {
-            if ($module_name === $this->name) {
-                continue;
-            }
             if ($module_name === $assigned_module) {
                 $filtered[$module_name] = $options;
             }

@@ -173,6 +173,20 @@
     });
 
     /* ------------------------------------------------------------------ */
+    /* Auto-relleno de payment_id con id_module al cambiar el select       */
+    /* El admin puede sobreescribir el valor en cualquier momento           */
+    /* ------------------------------------------------------------------ */
+    $(document).on('change', '#cpm-modal-payment-module', function () {
+        var idModule = $(this).find(':selected').data('id-module');
+        $('#cpm-modal-payment-id').val(idModule ? idModule : '');
+    });
+
+    $(document).on('change', '#cpm-bulk-module', function () {
+        var idModule = $(this).find(':selected').data('id-module');
+        $('#cpm-bulk-payment-id').val(idModule ? idModule : '');
+    });
+
+    /* ------------------------------------------------------------------ */
     /* Guardar desde modal (AJAX)                                           */
     /* ------------------------------------------------------------------ */
     $(document).on('click', '#cpm-modal-save', function () {

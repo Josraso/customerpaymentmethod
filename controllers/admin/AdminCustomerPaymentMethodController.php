@@ -120,7 +120,10 @@ class AdminCustomerPaymentMethodController extends ModuleAdminController
 
         // --- AJAX: buscar clientes ---
         if (Tools::getValue('action') === 'searchCustomers') {
-            $q    = pSQL(Tools::getValue('q', ''));
+            $raw       = Tools::getValue('q', '');
+            $q         = pSQL($raw);
+            $id_search = is_numeric($raw) ? (int) $raw : 0;
+
             $sql  = 'SELECT c.id_customer, c.firstname, c.lastname, c.email,
                             cpm.payment_module, cpm.payment_id
                      FROM `' . _DB_PREFIX_ . 'customer` c
@@ -129,7 +132,9 @@ class AdminCustomerPaymentMethodController extends ModuleAdminController
                      WHERE c.active = 1
                        AND (c.firstname LIKE \'%' . $q . '%\'
                         OR  c.lastname  LIKE \'%' . $q . '%\'
-                        OR  c.email     LIKE \'%' . $q . '%\')
+                        OR  c.email     LIKE \'%' . $q . '%\''
+                        . ($id_search ? ' OR c.id_customer = ' . $id_search : '')
+                        . ')
                      ORDER BY c.lastname ASC
                      LIMIT 30';
             $rows = Db::getInstance()->executeS($sql) ?: [];

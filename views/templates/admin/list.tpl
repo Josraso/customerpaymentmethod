@@ -34,6 +34,7 @@
                     <option value="">{l s='— Todos los métodos —' mod='customerpaymentmethod'}</option>
                     {foreach from=$payment_modules key=mod_name item=mod_label}
                         <option value="{$mod_name|escape:'html':'UTF-8'}"
+                                data-id-module="{$mod_label.id_module|intval}"
                                 {if $filter_module == $mod_name}selected{/if}>
                             {if $mod_label.id_module}[ID:{$mod_label.id_module}] {/if}{$mod_label.label|escape:'html':'UTF-8'}
                         </option>
@@ -263,7 +264,8 @@
                     <select id="cpm-modal-payment-module" class="form-control">
                         <option value="">{l s='— Selecciona un método —' mod='customerpaymentmethod'}</option>
                         {foreach from=$payment_modules key=mod_name item=mod_label}
-                            <option value="{$mod_name|escape:'html':'UTF-8'}">{if $mod_label.id_module}[ID:{$mod_label.id_module}] {/if}{$mod_label.label|escape:'html':'UTF-8'}</option>
+                            <option value="{$mod_name|escape:'html':'UTF-8'}"
+                                    data-id-module="{$mod_label.id_module|intval}">{if $mod_label.id_module}[ID:{$mod_label.id_module}] {/if}{$mod_label.label|escape:'html':'UTF-8'}</option>
                         {/foreach}
                     </select>
                 </div>
@@ -319,7 +321,8 @@
                     <select id="cpm-bulk-module" class="form-control">
                         <option value="">{l s='— Selecciona —' mod='customerpaymentmethod'}</option>
                         {foreach from=$payment_modules key=mod_name item=mod_label}
-                            <option value="{$mod_name|escape:'html':'UTF-8'}">{if $mod_label.id_module}[ID:{$mod_label.id_module}] {/if}{$mod_label.label|escape:'html':'UTF-8'}</option>
+                            <option value="{$mod_name|escape:'html':'UTF-8'}"
+                                    data-id-module="{$mod_label.id_module|intval}">{if $mod_label.id_module}[ID:{$mod_label.id_module}] {/if}{$mod_label.label|escape:'html':'UTF-8'}</option>
                         {/foreach}
                     </select>
                 </div>
@@ -352,4 +355,4 @@
 var CPM_AJAX_URL = "{$ajax_url|escape:'javascript':'UTF-8'}";
 var CPM_TOKEN    = "{$token|escape:'javascript':'UTF-8'}";
 </script>
-<script src="{$cpm_js_url|escape:'html':'UTF-8'}?v=1.0.1"></script>
+<script src="{$cpm_js_url|escape:'html':'UTF-8'}?v=1.0.5"></script>

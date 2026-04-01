@@ -62,31 +62,23 @@ class CustomerPaymentMethodModel extends ObjectModel
     }
 
     /**
-     * Asigna (o actualiza) el método de pago de un cliente
+     * Asigna (o actualiza) el método de pago de un cliente.
+     * Usa INSERT ... ON DUPLICATE KEY UPDATE para evitar race conditions
+     * y reducir de 2 queries a 1.
      */
     public static function assignToCustomer(int $id_customer, string $payment_module, string $payment_id = ''): bool
     {
-        $existing = self::getByCustomer($id_customer);
-
-        if ($existing) {
-            return Db::getInstance()->update(
-                'customer_payment_method',
-                [
-                    'payment_module' => pSQL($payment_module),
-                    'payment_id'     => pSQL($payment_id),
-                    'date_upd'       => date('Y-m-d H:i:s'),
-                ],
-                'id_customer = ' . (int) $id_customer
-            );
-        }
-
-        return Db::getInstance()->insert('customer_payment_method', [
-            'id_customer'    => (int) $id_customer,
-            'payment_module' => pSQL($payment_module),
-            'payment_id'     => pSQL($payment_id),
-            'date_add'       => date('Y-m-d H:i:s'),
-            'date_upd'       => date('Y-m-d H:i:s'),
-        ]);
+        $now = date('Y-m-d H:i:s');
+        return (bool) Db::getInstance()->execute(
+            'INSERT INTO `' . _DB_PREFIX_ . 'customer_payment_method`
+                (`id_customer`, `payment_module`, `payment_id`, `date_add`, `date_upd`)
+             VALUES (' . (int) $id_customer . ', \'' . pSQL($payment_module) . '\', \'' . pSQL($payment_id) . '\',
+                     \'' . pSQL($now) . '\', \'' . pSQL($now) . '\')
+             ON DUPLICATE KEY UPDATE
+                `payment_module` = \'' . pSQL($payment_module) . '\',
+                `payment_id`     = \'' . pSQL($payment_id) . '\',
+                `date_upd`       = \'' . pSQL($now) . '\''
+        );
     }
 
     /**
@@ -122,11 +114,14 @@ class CustomerPaymentMethodModel extends ObjectModel
             $where .= ' AND cpm.payment_module = \'' . pSQL($filter_module) . '\'';
         }
         if ($filter_search !== '') {
-            $s = pSQL($filter_search);
+            $s         = pSQL($filter_search);
+            $id_search = is_numeric($filter_search) ? (int) $filter_search : 0;
             $where .= ' AND (c.firstname LIKE \'%' . $s . '%\'
                          OR c.lastname  LIKE \'%' . $s . '%\'
                          OR c.email     LIKE \'%' . $s . '%\'
-                         OR cpm.payment_id LIKE \'%' . $s . '%\')';
+                         OR cpm.payment_id LIKE \'%' . $s . '%\''
+                   . ($id_search ? ' OR cpm.id_customer = ' . $id_search : '')
+                   . ')';
         }
 
         $total = (int) Db::getInstance()->getValue(
@@ -150,17 +145,36 @@ class CustomerPaymentMethodModel extends ObjectModel
     }
 
     /**
-     * Asignación masiva
+     * Asignación masiva con un único INSERT batch.
+     * Retorna el número de IDs procesados, o 0 si falla la query.
      */
     public static function bulkAssign(array $ids_customer, string $payment_module, string $payment_id = ''): int
     {
-        $ok = 0;
-        foreach ($ids_customer as $id_customer) {
-            if (self::assignToCustomer((int) $id_customer, $payment_module, $payment_id)) {
-                $ok++;
-            }
+        $ids = array_values(array_filter(array_map('intval', $ids_customer)));
+        if (empty($ids)) {
+            return 0;
         }
-        return $ok;
+
+        $now    = pSQL(date('Y-m-d H:i:s'));
+        $module = pSQL($payment_module);
+        $pid    = pSQL($payment_id);
+
+        $values = [];
+        foreach ($ids as $id) {
+            $values[] = '(' . $id . ', \'' . $module . '\', \'' . $pid . '\', \'' . $now . '\', \'' . $now . '\')';
+        }
+
+        $ok = (bool) Db::getInstance()->execute(
+            'INSERT INTO `' . _DB_PREFIX_ . 'customer_payment_method`
+                (`id_customer`, `payment_module`, `payment_id`, `date_add`, `date_upd`)
+             VALUES ' . implode(', ', $values) . '
+             ON DUPLICATE KEY UPDATE
+                `payment_module` = VALUES(`payment_module`),
+                `payment_id`     = VALUES(`payment_id`),
+                `date_upd`       = VALUES(`date_upd`)'
+        );
+
+        return $ok ? count($ids) : 0;
     }
 
     /**
