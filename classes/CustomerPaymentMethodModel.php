@@ -1,203 +1,311 @@
 <?php
+/**
+ * Asignaciones cliente > método de pago (tabla customer_payment_method).
+ *
+ * La columna payment_id ya no se usa en pantalla. Se conserva por si un programa
+ * externo la necesita.
+ *
+ * @author josra
+ */
 if (!defined('_PS_VERSION_')) {
     exit;
 }
 
-class CustomerPaymentMethodModel extends ObjectModel
+class CustomerPaymentMethodModel
 {
-    public $id_customer;
-    public $payment_module;
-    public $payment_id;
-    public $date_add;
-    public $date_upd;
+    /** @var array|null */
+    protected static $modules;
 
-    public static $definition = [
-        'table'   => 'customer_payment_method',
-        'primary' => 'id_customer_payment',
-        'fields'  => [
-            'id_customer'    => ['type' => self::TYPE_INT,    'validate' => 'isUnsignedId', 'required' => true],
-            'payment_module' => ['type' => self::TYPE_STRING, 'validate' => 'isModuleName',  'required' => true, 'size' => 64],
-            'payment_id'     => ['type' => self::TYPE_STRING, 'validate' => 'isGenericName', 'size' => 64],
-            'date_add'       => ['type' => self::TYPE_DATE],
-            'date_upd'       => ['type' => self::TYPE_DATE],
-        ],
-    ];
-
-    /**
-     * Registro completo de un cliente
-     */
-    public static function getByCustomer(int $id_customer): ?array
+    public static function createTable()
     {
-        $row = Db::getInstance()->getRow(
-            'SELECT * FROM `' . _DB_PREFIX_ . 'customer_payment_method`
-             WHERE `id_customer` = ' . (int) $id_customer
+        return Db::getInstance()->execute(
+            'CREATE TABLE IF NOT EXISTS `' . _DB_PREFIX_ . 'customer_payment_method` (
+                `id_customer_payment` INT(11) UNSIGNED NOT NULL AUTO_INCREMENT,
+                `id_customer` INT(11) UNSIGNED NOT NULL,
+                `payment_module` VARCHAR(64) NOT NULL,
+                `payment_id` VARCHAR(64) DEFAULT NULL,
+                `date_add` DATETIME NOT NULL,
+                `date_upd` DATETIME NOT NULL,
+                PRIMARY KEY (`id_customer_payment`),
+                UNIQUE KEY `idx_customer` (`id_customer`)
+            ) ENGINE=' . _MYSQL_ENGINE_ . ' DEFAULT CHARSET=utf8mb4'
         );
-        return $row ?: null;
     }
 
     /**
-     * Solo el nombre del módulo asignado al cliente, o null
+     * Borra las asignaciones de clientes que ya no existen.
      */
-    public static function getModuleByCustomer(int $id_customer): ?string
+    public static function removeOrphans()
     {
-        $result = Db::getInstance()->getValue(
+        return Db::getInstance()->execute(
+            'DELETE cpm FROM `' . _DB_PREFIX_ . 'customer_payment_method` cpm
+            LEFT JOIN `' . _DB_PREFIX_ . 'customer` c ON c.`id_customer` = cpm.`id_customer`
+            WHERE c.`id_customer` IS NULL'
+        );
+    }
+
+    /**
+     * Módulo de pago asignado al cliente, o null si no tiene límite.
+     */
+    public static function getModuleByCustomer($idCustomer)
+    {
+        $module = Db::getInstance()->getValue(
             'SELECT `payment_module` FROM `' . _DB_PREFIX_ . 'customer_payment_method`
-             WHERE `id_customer` = ' . (int) $id_customer
+            WHERE `id_customer` = ' . (int) $idCustomer
         );
-        return $result ?: null;
+
+        return $module ? (string) $module : null;
     }
 
     /**
-     * Todos los clientes asignados a un módulo concreto
+     * @return int|false clientes asignados, o false si falla la base de datos
      */
-    public static function getCustomersByModule(string $payment_module): array
+    public static function assign(array $ids, $module)
     {
-        return Db::getInstance()->executeS(
-            'SELECT cpm.*, c.firstname, c.lastname, c.email
-             FROM `' . _DB_PREFIX_ . 'customer_payment_method` cpm
-             LEFT JOIN `' . _DB_PREFIX_ . 'customer` c ON c.id_customer = cpm.id_customer
-             WHERE cpm.`payment_module` = \'' . pSQL($payment_module) . '\'
-             ORDER BY c.lastname ASC, c.firstname ASC'
-        ) ?: [];
+        $ids = self::cleanIds($ids);
+        if (!$ids) {
+            return 0;
+        }
+
+        return self::assignWhere('c.`id_customer` IN (' . implode(',', $ids) . ')', $module, true);
     }
 
     /**
-     * Asigna (o actualiza) el método de pago de un cliente
+     * @return int|false clientes asignados, o false si falla la base de datos
      */
-    public static function assignToCustomer(int $id_customer, string $payment_module, string $payment_id = ''): bool
+    public static function assignGroup($idGroup, $module, $overwrite)
     {
-        $existing = self::getByCustomer($id_customer);
+        return self::assignWhere(
+            'c.`id_customer` IN (
+                SELECT cg.`id_customer` FROM `' . _DB_PREFIX_ . 'customer_group` cg WHERE cg.`id_group` = ' . (int) $idGroup . '
+            )',
+            $module,
+            $overwrite
+        );
+    }
 
-        if ($existing) {
-            return Db::getInstance()->update(
-                'customer_payment_method',
-                [
-                    'payment_module' => pSQL($payment_module),
-                    'payment_id'     => pSQL($payment_id),
-                    'date_upd'       => date('Y-m-d H:i:s'),
-                ],
-                'id_customer = ' . (int) $id_customer
+    protected static function assignWhere($where, $module, $overwrite)
+    {
+        $db = Db::getInstance();
+        $from = ' FROM `' . _DB_PREFIX_ . 'customer` c
+            LEFT JOIN `' . _DB_PREFIX_ . 'customer_payment_method` cpm ON cpm.`id_customer` = c.`id_customer`
+            WHERE ' . $where . self::customerRestriction()
+            . ($overwrite ? '' : ' AND cpm.`id_customer` IS NULL');
+
+        $rows = $db->executeS('SELECT c.`id_customer`' . $from, true, false);
+        if (!is_array($rows)) {
+            return false;
+        }
+
+        $now = pSQL(date('Y-m-d H:i:s'));
+        $module = pSQL($module);
+        foreach (array_chunk($rows, 500) as $chunk) {
+            $values = array();
+            foreach ($chunk as $row) {
+                $values[] = '(' . (int) $row['id_customer'] . ', \'' . $module . '\', \'' . $now . '\', \'' . $now . '\')';
+            }
+            // payment_id va antes: al cambiar de método, el código antiguo deja de valer
+            $ok = $db->execute(
+                'INSERT INTO `' . _DB_PREFIX_ . 'customer_payment_method`
+                    (`id_customer`, `payment_module`, `date_add`, `date_upd`)
+                VALUES ' . implode(', ', $values) . '
+                ON DUPLICATE KEY UPDATE
+                    `payment_id` = IF(`payment_module` = \'' . $module . '\', `payment_id`, NULL),
+                    `payment_module` = \'' . $module . '\',
+                    `date_upd` = \'' . $now . '\''
+            );
+            if (!$ok) {
+                return false;
+            }
+        }
+
+        return count($rows);
+    }
+
+    public static function remove(array $ids)
+    {
+        $ids = self::cleanIds($ids);
+
+        return !$ids || Db::getInstance()->delete('customer_payment_method', '`id_customer` IN (' . implode(',', $ids) . ')');
+    }
+
+    /**
+     * Clientes limitados por módulo de pago: ['modulo' => total].
+     */
+    public static function countByModule()
+    {
+        $rows = Db::getInstance()->executeS(
+            'SELECT cpm.`payment_module`, COUNT(*) AS total
+            FROM `' . _DB_PREFIX_ . 'customer_payment_method` cpm
+            INNER JOIN `' . _DB_PREFIX_ . 'customer` c ON c.`id_customer` = cpm.`id_customer`
+            GROUP BY cpm.`payment_module`
+            ORDER BY cpm.`payment_module`',
+            true,
+            false
+        );
+        $result = array();
+        foreach ($rows ? $rows : array() as $row) {
+            $result[$row['payment_module']] = (int) $row['total'];
+        }
+
+        return $result;
+    }
+
+    /**
+     * Listado de la configuración.
+     */
+    public static function getList(array $filters, $orderBy, $orderWay, $page, $limit)
+    {
+        $columns = array(
+            'id_customer' => 'cpm.`id_customer`',
+            'customer' => 'CONCAT(c.`firstname`, \' \', c.`lastname`)',
+            'email' => 'c.`email`',
+            'payment_module' => 'cpm.`payment_module`',
+            'date_upd' => 'cpm.`date_upd`',
+        );
+
+        $where = '1';
+        foreach ($filters as $field => $value) {
+            if ($field === 'id_customer') {
+                $where .= ' AND cpm.`id_customer` = ' . (int) $value;
+            } elseif ($field === 'payment_module') {
+                $where .= ' AND cpm.`payment_module` = \'' . pSQL($value) . '\'';
+            } elseif (isset($columns[$field])) {
+                $like = '%' . pSQL($value) . '%';
+                $where .= ' AND ' . $columns[$field] . ' LIKE \'' . $like . '\'';
+            }
+        }
+
+        $from = ' FROM `' . _DB_PREFIX_ . 'customer_payment_method` cpm
+            INNER JOIN `' . _DB_PREFIX_ . 'customer` c ON c.`id_customer` = cpm.`id_customer`
+            WHERE ' . $where;
+        $db = Db::getInstance();
+        $total = (int) $db->getValue('SELECT COUNT(*)' . $from, false);
+
+        $limit = max(1, (int) $limit);
+        $page = min(max(1, (int) $page), max(1, (int) ceil($total / $limit)));
+        $order = isset($columns[$orderBy]) ? $columns[$orderBy] : $columns['customer'];
+
+        $rows = $db->executeS(
+            'SELECT cpm.`id_customer`, cpm.`payment_module`, cpm.`date_upd`, c.`email`,
+                CONCAT(c.`firstname`, \' \', c.`lastname`) AS customer' . $from . '
+            ORDER BY ' . $order . ($orderWay === 'desc' ? ' DESC' : ' ASC') . ', cpm.`id_customer` ASC
+            LIMIT ' . (($page - 1) * $limit) . ', ' . $limit,
+            true,
+            false
+        );
+
+        return array('rows' => $rows ? $rows : array(), 'total' => $total);
+    }
+
+    /**
+     * Busca clientes por ID, nombre, apellidos, email o empresa.
+     */
+    public static function searchCustomers($query)
+    {
+        $query = trim($query);
+        if ($query === '') {
+            return array();
+        }
+        $like = '%' . pSQL($query) . '%';
+        $where = '(CONCAT(c.`firstname`, \' \', c.`lastname`) LIKE \'' . $like . '\'
+            OR c.`email` LIKE \'' . $like . '\'
+            OR c.`company` LIKE \'' . $like . '\'';
+        if (ctype_digit($query)) {
+            $where .= ' OR c.`id_customer` = ' . (int) $query;
+        }
+
+        return self::selectCustomers($where . ')', 30);
+    }
+
+    public static function getCustomers(array $ids)
+    {
+        $ids = self::cleanIds($ids);
+
+        return $ids ? self::selectCustomers('c.`id_customer` IN (' . implode(',', $ids) . ')', count($ids)) : array();
+    }
+
+    protected static function selectCustomers($where, $limit)
+    {
+        $rows = Db::getInstance()->executeS(
+            'SELECT c.`id_customer`, c.`firstname`, c.`lastname`, c.`email`, cpm.`payment_module`
+            FROM `' . _DB_PREFIX_ . 'customer` c
+            LEFT JOIN `' . _DB_PREFIX_ . 'customer_payment_method` cpm ON cpm.`id_customer` = c.`id_customer`
+            WHERE ' . $where . self::customerRestriction() . '
+            ORDER BY c.`firstname`, c.`lastname`
+            LIMIT ' . (int) $limit,
+            true,
+            false
+        );
+
+        return $rows ? $rows : array();
+    }
+
+    /** Solo clientes con cuenta, y de la tienda que se está gestionando */
+    protected static function customerRestriction()
+    {
+        return ' AND c.`deleted` = 0 AND c.`is_guest` = 0' . Shop::addSqlRestriction(Shop::SHARE_CUSTOMER, 'c');
+    }
+
+    /**
+     * Grupos de clientes, sin los de visitantes e invitados.
+     */
+    public static function getGroups($idLang)
+    {
+        $skip = array((int) Configuration::get('PS_UNIDENTIFIED_GROUP'), (int) Configuration::get('PS_GUEST_GROUP'));
+        $groups = array();
+        foreach (Group::getGroups((int) $idLang) as $group) {
+            if (!in_array((int) $group['id_group'], $skip, true)) {
+                $groups[] = array('id_group' => (int) $group['id_group'], 'name' => $group['name']);
+            }
+        }
+
+        return $groups;
+    }
+
+    /**
+     * Módulos de pago instalados: ['nombre' => ['label' => ..., 'enabled' => bool]].
+     */
+    public static function getPaymentModules()
+    {
+        if (self::$modules !== null) {
+            return self::$modules;
+        }
+
+        self::$modules = array();
+        $installed = PaymentModule::getInstalledPaymentModules();
+        foreach ($installed ? $installed : array() as $row) {
+            if ($row['name'] === 'customerpaymentmethod') {
+                continue;
+            }
+            $instance = Module::getInstanceByName($row['name']);
+            self::$modules[$row['name']] = array(
+                'label' => $instance && $instance->displayName ? $instance->displayName : $row['name'],
+                'enabled' => $instance && Module::isEnabled($row['name']),
             );
         }
 
-        return Db::getInstance()->insert('customer_payment_method', [
-            'id_customer'    => (int) $id_customer,
-            'payment_module' => pSQL($payment_module),
-            'payment_id'     => pSQL($payment_id),
-            'date_add'       => date('Y-m-d H:i:s'),
-            'date_upd'       => date('Y-m-d H:i:s'),
-        ]);
+        return self::$modules;
     }
 
     /**
-     * Elimina la asignación de un cliente
+     * Módulos enganchados a los hooks de pago de PrestaShop 1.7.
      */
-    public static function removeFromCustomer(int $id_customer): bool
+    public static function getPaymentHookRegistrations()
     {
-        return Db::getInstance()->delete(
-            'customer_payment_method',
-            'id_customer = ' . (int) $id_customer
-        );
-    }
-
-    /**
-     * Listado paginado con filtros para el admin
-     */
-    public static function getListForAdmin(
-        int $page = 1,
-        int $per_page = 50,
-        string $filter_module = '',
-        string $filter_search = '',
-        string $order_by = 'c.lastname',
-        string $order_way = 'ASC'
-    ): array {
-        $allowed_order = ['c.lastname', 'c.email', 'cpm.payment_module', 'cpm.payment_id', 'cpm.date_upd'];
-        if (!in_array($order_by, $allowed_order)) {
-            $order_by = 'c.lastname';
-        }
-        $order_way = ($order_way === 'DESC') ? 'DESC' : 'ASC';
-
-        $where = '1=1';
-        if ($filter_module !== '') {
-            $where .= ' AND cpm.payment_module = \'' . pSQL($filter_module) . '\'';
-        }
-        if ($filter_search !== '') {
-            $s = pSQL($filter_search);
-            $where .= ' AND (c.firstname LIKE \'%' . $s . '%\'
-                         OR c.lastname  LIKE \'%' . $s . '%\'
-                         OR c.email     LIKE \'%' . $s . '%\'
-                         OR cpm.payment_id LIKE \'%' . $s . '%\')';
-        }
-
-        $total = (int) Db::getInstance()->getValue(
-            'SELECT COUNT(*) FROM `' . _DB_PREFIX_ . 'customer_payment_method` cpm
-             LEFT JOIN `' . _DB_PREFIX_ . 'customer` c ON c.id_customer = cpm.id_customer
-             WHERE ' . $where
+        $rows = Db::getInstance()->executeS(
+            'SELECT DISTINCT hm.`id_hook`, hm.`id_module`, m.`name`
+            FROM `' . _DB_PREFIX_ . 'hook_module` hm
+            INNER JOIN `' . _DB_PREFIX_ . 'hook` h ON h.`id_hook` = hm.`id_hook`
+            INNER JOIN `' . _DB_PREFIX_ . 'module` m ON m.`id_module` = hm.`id_module`
+            WHERE h.`name` IN (\'displayPaymentEU\', \'advancedPaymentOptions\', \'paymentOptions\')'
         );
 
-        $offset = ($page - 1) * $per_page;
-        $rows = Db::getInstance()->executeS(
-            'SELECT cpm.id_customer_payment, cpm.id_customer, cpm.payment_module, cpm.payment_id, cpm.date_upd,
-                    c.firstname, c.lastname, c.email
-             FROM `' . _DB_PREFIX_ . 'customer_payment_method` cpm
-             LEFT JOIN `' . _DB_PREFIX_ . 'customer` c ON c.id_customer = cpm.id_customer
-             WHERE ' . $where . '
-             ORDER BY ' . $order_by . ' ' . $order_way . '
-             LIMIT ' . (int) $offset . ', ' . (int) $per_page
-        ) ?: [];
-
-        return ['rows' => $rows, 'total' => $total];
+        return $rows ? $rows : array();
     }
 
-    /**
-     * Asignación masiva
-     */
-    public static function bulkAssign(array $ids_customer, string $payment_module, string $payment_id = ''): int
+    protected static function cleanIds(array $ids)
     {
-        $ok = 0;
-        foreach ($ids_customer as $id_customer) {
-            if (self::assignToCustomer((int) $id_customer, $payment_module, $payment_id)) {
-                $ok++;
-            }
-        }
-        return $ok;
-    }
-
-    /**
-     * Módulos de pago instalados en la tienda, excluyendo el propio módulo
-     * Devuelve ['module_name' => 'Display Name', ...]
-     */
-    /**
-     * Devuelve los módulos de pago instalados con su ID de la tabla ps_module.
-     * Formato: ['module_name' => ['label' => '...', 'id_module' => N], ...]
-     */
-    public static function getAvailablePaymentModules(): array
-    {
-        $modules = PaymentModule::getInstalledPaymentModules();
-
-        // IDs de ps_module en una sola query
-        $ids_by_name = [];
-        $rows = Db::getInstance()->executeS(
-            'SELECT id_module, name FROM `' . _DB_PREFIX_ . 'module`'
-        ) ?: [];
-        foreach ($rows as $row) {
-            $ids_by_name[$row['name']] = (int) $row['id_module'];
-        }
-
-        $result = [];
-        foreach ($modules as $m) {
-            if ($m['name'] === 'customerpaymentmethod') {
-                continue;
-            }
-            $instance  = Module::getInstanceByName($m['name']);
-            $label     = $instance ? $instance->displayName : $m['name'];
-            $id_module = $ids_by_name[$m['name']] ?? null;
-
-            $result[$m['name']] = [
-                'label'     => $label,
-                'id_module' => $id_module,
-            ];
-        }
-        return $result;
+        return array_values(array_unique(array_filter(array_map('intval', $ids))));
     }
 }
